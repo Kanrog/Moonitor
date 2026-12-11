@@ -45,7 +45,7 @@ Beyond core fleet control, Moonitor is packed with thoughtful touches to match y
 * **Essential Controls:** Start, pause, cancel, adjust Z-offset, set temperatures, home axes, and trigger custom macros across your entire fleet from one window.
 * **Persistent Storage:** Saves your fleet configuration locally so your dashboard is exactly how you left it after a reboot.
 * **Flexible Camera Controls:** Enable, disable, rotate (0°, 90°, 180°, 270°), and horizontally mirror your webcam feeds directly from the printer settings to fit any enclosure orientation.
-* **Customisable Themes:** Includes 6 preset color themes (Moonitor Dark, Cyberpunk Neon, Emerald Mint, Sunset Ember, Monolith, and Purple Vibe) plus a fully customizable color palette to adjust backgrounds, text, buttons, button text, and outlines with persistent `localStorage` saving.
+* **Customisable Themes:** Styled in the Kanrog Creations look (cut-corner panels, bold outlines and hard shadows, Space Grotesk). Includes 7 preset color themes (Kanrog, Moonitor Dark, Cyberpunk Neon, Emerald Mint, Sunset Ember, Monolith, and Purple Vibe) plus a fully customizable color palette for backgrounds, cards, text, buttons, button text, highlights, and outlines & shadows, with persistent `localStorage` saving.
 * **Highlight & Auto-Cycle Modes:** Instantly maximize any single printer preview while keeping the rest visible in a bottom strip, or enable Auto-Cycle mode to automatically rotate through your fleet on a user-defined timer with live countdown indicators and hover-pause protection.
 * **Resource Monitoring:** Real-time visibility into Moonitor's ultra-lean app memory footprint alongside overall host system RAM utilization, with an optional header display toggle in the settings menu.
 

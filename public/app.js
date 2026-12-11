@@ -20,15 +20,20 @@ let isHoveredOrActive = false;
 // Status Debounce Timers
 let printerStatusTimeouts = {};
 
-// 6 Preset Themes including btnText configurations
+// Preset themes. ink = outlines and hard shadows, accent2 = title/tag highlight colour.
+const DEFAULT_THEME = 'kanrog';
 const THEME_PRESETS = {
-    moonitor: { bg: '#1e1e2e', surface: '#313244', accent: '#89b4fa', text: '#cdd6f4', btnText: '#1e1e2e' },
-    cyberpunk: { bg: '#09090b', surface: '#18181b', accent: '#f43f5e', text: '#fafafa', btnText: '#09090b' },
-    emerald: { bg: '#064e3b', surface: '#065f46', accent: '#34d399', text: '#ecfdf5', btnText: '#064e3b' },
-    sunset: { bg: '#291b1a', surface: '#3d2624', accent: '#fb923c', text: '#ffedd5', btnText: '#291b1a' },
-    monolith: { bg: '#111111', surface: '#222222', accent: '#e2e8f0', text: '#f8fafc', btnText: '#111111' },
-    purple: { bg: '#1e1b4b', surface: '#312e81', accent: '#c084fc', text: '#f3e8ff', btnText: '#1e1b4b' }
+    kanrog:    { name: 'Kanrog',         bg: '#615c8d', surface: '#f1f1f3', accent: '#9734ff', text: '#1d1726', btnText: '#ffffff', ink: '#1d1726', accent2: '#ffd04d' },
+    moonitor:  { name: 'Moonitor Dark',  bg: '#1e1e2e', surface: '#313244', accent: '#89b4fa', text: '#cdd6f4', btnText: '#1e1e2e', ink: '#0b0b12', accent2: '#f9e2af' },
+    cyberpunk: { name: 'Cyberpunk Neon', bg: '#09090b', surface: '#18181b', accent: '#f43f5e', text: '#fafafa', btnText: '#09090b', ink: '#22d3ee', accent2: '#facc15' },
+    emerald:   { name: 'Emerald Mint',   bg: '#064e3b', surface: '#065f46', accent: '#34d399', text: '#ecfdf5', btnText: '#064e3b', ink: '#011c15', accent2: '#fde68a' },
+    sunset:    { name: 'Sunset Ember',   bg: '#291b1a', surface: '#3d2624', accent: '#fb923c', text: '#ffedd5', btnText: '#291b1a', ink: '#0d0605', accent2: '#fde047' },
+    monolith:  { name: 'Monolith',       bg: '#111111', surface: '#222222', accent: '#e2e8f0', text: '#f8fafc', btnText: '#111111', ink: '#f8fafc', accent2: '#a3a3a3' },
+    purple:    { name: 'Purple Vibe',    bg: '#1e1b4b', surface: '#312e81', accent: '#c084fc', text: '#f3e8ff', btnText: '#1e1b4b', ink: '#0a0820', accent2: '#fde68a' }
 };
+const THEME_KEYS = ['bg', 'surface', 'accent', 'text', 'btnText', 'ink', 'accent2'];
+const THEME_STORAGE = { bg: 'bg', surface: 'surface', accent: 'accent', text: 'text', btnText: 'btn-text', ink: 'ink', accent2: 'accent2' };
+const THEME_PICKERS = { bg: 'picker-bg', surface: 'picker-surface', accent: 'picker-accent', text: 'picker-text', btnText: 'picker-btn-text', ink: 'picker-ink', accent2: 'picker-accent2' };
 
 document.addEventListener('DOMContentLoaded', () => {
     loadSavedTheme();
@@ -57,23 +62,54 @@ document.addEventListener('DOMContentLoaded', () => {
 // --- Theme & Settings Management ---
 
 function loadSavedTheme() {
+    renderThemeButtons();
     const savedType = localStorage.getItem('moonitor-theme-type');
 
     if (savedType === 'custom') {
-        const customTheme = {
-            bg: localStorage.getItem('moonitor-custom-bg') || '#1e1e2e',
-            surface: localStorage.getItem('moonitor-custom-surface') || '#313244',
-            accent: localStorage.getItem('moonitor-custom-accent') || '#89b4fa',
-            text: localStorage.getItem('moonitor-custom-text') || '#cdd6f4',
-            btnText: localStorage.getItem('moonitor-custom-btn-text') || '#1e1e2e'
-        };
+        // Palettes saved before outline/highlight colours existed fall back to sensible values
+        const fallback = { ...THEME_PRESETS.moonitor, ink: '#000000', accent2: null };
+        const customTheme = {};
+        THEME_KEYS.forEach(k => {
+            customTheme[k] = localStorage.getItem(`moonitor-custom-${THEME_STORAGE[k]}`) || fallback[k];
+        });
+        if (!customTheme.accent2) customTheme.accent2 = customTheme.accent;
         applyThemeValues(customTheme, false);
         setPickerValues(customTheme);
+        markActiveTheme('custom');
     } else if (savedType && THEME_PRESETS[savedType]) {
         applyPresetTheme(savedType, false);
     } else {
-        applyPresetTheme('moonitor', false);
+        applyPresetTheme(DEFAULT_THEME, false);
     }
+}
+
+function renderThemeButtons() {
+    const container = document.getElementById('theme-buttons');
+    if (!container) return;
+    container.innerHTML = Object.entries(THEME_PRESETS).map(([key, t]) => `
+        <button class="theme-btn" data-theme="${key}" onclick="applyPresetTheme('${key}')">
+            <span class="theme-swatches"><i style="background:${t.bg}"></i><i style="background:${t.surface}"></i><i style="background:${t.accent}"></i><i style="background:${t.accent2}"></i></span>
+            ${t.name}
+        </button>`).join('');
+}
+
+function markActiveTheme(key) {
+    document.querySelectorAll('.theme-btn').forEach(btn => {
+        btn.classList.toggle('active', btn.dataset.theme === key);
+    });
+}
+
+// Dark text on light colours, white text on dark ones
+function readableTextOn(hex) {
+    let c = hex.replace('#', '');
+    if (c.length === 3) c = c.split('').map(x => x + x).join('');
+    const [r, g, b] = [0, 2, 4].map(i => {
+        const v = parseInt(c.substr(i, 2), 16) / 255;
+        return v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4);
+    });
+    const luminance = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    // 0.179 is where dark and white text have equal WCAG contrast
+    return luminance > 0.179 ? '#1d1726' : '#ffffff';
 }
 
 function loadCycleIntervalSetting() {
@@ -138,8 +174,9 @@ function applyPresetTheme(themeKey, save = true) {
     const theme = THEME_PRESETS[themeKey];
     if (!theme) return;
 
-    applyThemeValues(theme, save);
+    applyThemeValues(theme, false);
     setPickerValues(theme);
+    markActiveTheme(themeKey);
 
     if (save) {
         localStorage.setItem('moonitor-theme-type', themeKey);
@@ -153,35 +190,29 @@ function applyThemeValues(theme, save = true) {
     root.style.setProperty('--accent', theme.accent);
     root.style.setProperty('--text', theme.text);
     root.style.setProperty('--btn-text', theme.btnText);
-    root.style.setProperty('--overlay-bg', hexToRgba(theme.bg, 0.92));
+    root.style.setProperty('--ink', theme.ink);
+    root.style.setProperty('--accent2', theme.accent2);
+    root.style.setProperty('--on-accent2', readableTextOn(theme.accent2));
+    root.style.setProperty('--overlay-bg', hexToRgba(theme.surface, 0.92));
+
+    const metaTheme = document.querySelector('meta[name="theme-color"]');
+    if (metaTheme) metaTheme.setAttribute('content', theme.bg);
 
     if (save) {
         localStorage.setItem('moonitor-theme-type', 'custom');
-        localStorage.setItem('moonitor-custom-bg', theme.bg);
-        localStorage.setItem('moonitor-custom-surface', theme.surface);
-        localStorage.setItem('moonitor-custom-accent', theme.accent);
-        localStorage.setItem('moonitor-custom-text', theme.text);
-        localStorage.setItem('moonitor-custom-btn-text', theme.btnText);
+        THEME_KEYS.forEach(k => localStorage.setItem(`moonitor-custom-${THEME_STORAGE[k]}`, theme[k]));
+        markActiveTheme('custom');
     }
 }
 
 function triggerCustomUpdate() {
-    const customTheme = {
-        bg: document.getElementById('picker-bg').value,
-        surface: document.getElementById('picker-surface').value,
-        accent: document.getElementById('picker-accent').value,
-        text: document.getElementById('picker-text').value,
-        btnText: document.getElementById('picker-btn-text').value
-    };
+    const customTheme = {};
+    THEME_KEYS.forEach(k => { customTheme[k] = document.getElementById(THEME_PICKERS[k]).value; });
     applyThemeValues(customTheme, true);
 }
 
 function setPickerValues(theme) {
-    document.getElementById('picker-bg').value = theme.bg;
-    document.getElementById('picker-surface').value = theme.surface;
-    document.getElementById('picker-accent').value = theme.accent;
-    document.getElementById('picker-text').value = theme.text;
-    document.getElementById('picker-btn-text').value = theme.btnText;
+    THEME_KEYS.forEach(k => { document.getElementById(THEME_PICKERS[k]).value = theme[k]; });
 }
 
 function hexToRgba(hex, alpha) {
@@ -392,7 +423,7 @@ async function scanNetwork() {
                 item.innerHTML = `
                     <label>
                         <input type="checkbox" id="scan-item-${index}" value="${index}" checked>
-                        <span><strong>${p.name}</strong> <span style="color: var(--text-muted); font-size: 0.85em;">(${p.ip})</span></span>
+                        <span><strong>${p.name}</strong> <span class="muted">(${p.ip})</span></span>
                     </label>
                 `;
                 scanList.appendChild(item);
@@ -401,7 +432,7 @@ async function scanNetwork() {
             scanResultsDiv.style.display = 'flex';
         }
     } catch (e) {
-        statusText.innerHTML = '<span style="color:var(--danger)">Scan failed to reach backend server.</span>';
+        statusText.innerHTML = '<span class="scan-error">Scan failed to reach backend server.</span>';
     } finally {
         scanBtn.disabled = false;
         searchlight.style.display = 'none';
@@ -582,8 +613,8 @@ function createPrinterCard(printer) {
     const safeIp = printer.ip;
     const isHighlighted = (printer.ip === highlightedIp);
 
-    card.innerHTML = `
-        ${isCamEnabled ? `<img class="webcam-feed" src="${primaryCamUrl}" style="transform: ${transformStr};" alt="Camera Feed Offline" onerror="if(this.src !== '${fallbackCamUrl}') { this.src = '${fallbackCamUrl}'; } else { this.style.display='none'; }" onclick="toggleOverlay(this, '${safeIp}')">` : `<div class="camera-disabled-placeholder" style="position: absolute; top:0; left:0; right:0; bottom:0; display:flex; align-items:center; justify-content:center; color: var(--text-muted); font-size: 0.85rem;" onclick="toggleOverlay(this, '${safeIp}')">Camera Disabled</div>`}
+    card.innerHTML = `<div class="card-body">
+        ${isCamEnabled ? `<img class="webcam-feed" src="${primaryCamUrl}" style="transform: ${transformStr};" alt="Camera Feed Offline" onerror="if(this.src !== '${fallbackCamUrl}') { this.src = '${fallbackCamUrl}'; } else { this.style.display='none'; }" onclick="toggleOverlay(this, '${safeIp}')">` : `<div class="camera-disabled-placeholder" onclick="toggleOverlay(this, '${safeIp}')">Camera Disabled</div>`}
 
         <div class="card-progress-track" id="progress-track-${printer.ip}">
             <div class="card-progress-fill" id="progress-fill-${printer.ip}"></div>
@@ -591,10 +622,10 @@ function createPrinterCard(printer) {
 
         <div class="card-top-bar">
             <h3>${printer.name}</h3>
-            <div style="display: flex; gap: 4px; align-items: center;">
+            <div class="card-actions">
                 <span class="status-badge" id="status-${printer.ip}">CONNECTING...</span>
                 <button class="icon-btn" onclick="toggleHighlight('${safeIp}')" title="${isHighlighted ? 'Exit Highlight' : 'Highlight Printer'}">${isHighlighted ? '⭐' : '🔍'}</button>
-                <a href="http://${printer.ip}" target="_blank" class="icon-btn" style="text-decoration: none; display: inline-flex; align-items: center; justify-content: center;" title="Open Klipper Interface">🔗</a>
+                <a href="http://${printer.ip}" target="_blank" class="icon-btn" title="Open Klipper Interface">🔗</a>
                 <button class="icon-btn" onclick="openEditModal('${safeIp}')" title="Edit Printer">⚙️</button>
                 <button class="icon-btn remove-btn" onclick="removePrinter('${printer.ip}')" title="Remove Printer">✕</button>
             </div>
@@ -614,8 +645,8 @@ function createPrinterCard(printer) {
                 <button class="danger" onclick="sendGcode('${printer.ip}', 'M84')">Motors Off</button>
             </div>
             
-            <div class="controls-row" style="align-items: center;">
-                <span style="font-size: 0.7rem; color: var(--text-muted); flex: none;">Z-Offset:</span>
+            <div class="controls-row">
+                <span class="controls-label">Z-Offset:</span>
                 <button onclick="sendGcode('${printer.ip}', 'SET_GCODE_OFFSET Z_ADJUST=0.01 MOVE=1')">+0.01</button>
                 <button onclick="sendGcode('${printer.ip}', 'SET_GCODE_OFFSET Z_ADJUST=-0.01 MOVE=1')">-0.01</button>
                 <button onclick="sendGcode('${printer.ip}', 'SET_GCODE_OFFSET Z_ADJUST=0.05 MOVE=1')">+0.05</button>
@@ -644,7 +675,7 @@ function createPrinterCard(printer) {
                 <span>Bed: <strong id="bed-read-${printer.ip}">0.0</strong>°C</span>
             </div>
         </div>
-    `;
+    </div>`;
 
     connectWebSocket(printer);
     return card;
@@ -763,7 +794,7 @@ function connectWebSocket(printer) {
                 statusEl.style.background = "var(--danger)";
             } else {
                 statusEl.textContent = "OFFLINE";
-                statusEl.style.background = "#45475a";
+                statusEl.style.background = "var(--offline)";
             }
         }
         

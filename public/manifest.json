@@ -4,8 +4,8 @@
   "description": "Zero-latency fleet dashboard for Klipper and Moonraker.",
   "start_url": "/",
   "display": "standalone",
-  "background_color": "#1e1e2e",
-  "theme_color": "#1e1e2e",
+  "background_color": "#615c8d",
+  "theme_color": "#615c8d",
   "icons": [
     {
       "src": "images/moonitor-logo.png",
