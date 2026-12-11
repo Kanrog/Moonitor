@@ -1,7 +1,5 @@
 const express = require('express');
 const http = require('http');
-const WebSocket = require('ws');
-const dgram = require('dgram');
 const fs = require('fs');
 const path = require('path');
 const os = require('os');
@@ -29,17 +27,47 @@ function savePrinters(printers) {
     fs.writeFileSync(DB_FILE, JSON.stringify(printers, null, 2));
 }
 
-function getLocalSubnetBase() {
-    const interfaces = os.networkInterfaces();
-    for (const name of Object.keys(interfaces)) {
-        for (const net of interfaces[name]) {
-            if (net.family === 'IPv4' && !net.internal) {
-                const parts = net.address.split('.');
-                return `${parts[0]}.${parts[1]}.${parts[2]}.`;
-            }
+// Virtual/container/VPN interfaces that never hold printers (Docker, bridges, VMs, VPNs)
+const VIRTUAL_IFACE = /^(docker|br-|veth|virbr|vmnet|vboxnet|cni|flannel|cali|podman|lxc|lxd|zt|tailscale|wg|tun|tap|utun)/i;
+// Never scan more than a /22 (1022 hosts) per interface, to keep the scan fast
+const MIN_SCAN_PREFIX = 22;
+
+const ipToInt = (ip) => ip.split('.').reduce((acc, o) => ((acc << 8) | parseInt(o, 10)) >>> 0, 0);
+const intToIp = (n) => [n >>> 24, (n >>> 16) & 255, (n >>> 8) & 255, n & 255].join('.');
+
+// Returns every host IP on the local network(s) worth probing for Moonraker
+function getScanTargets() {
+    const all = [];
+    for (const [name, nets] of Object.entries(os.networkInterfaces())) {
+        for (const net of nets || []) {
+            if (net.family !== 'IPv4' && net.family !== 4) continue;
+            if (net.internal || net.address.startsWith('169.254.')) continue;
+            all.push({ name, address: net.address, netmask: net.netmask });
         }
     }
-    return '192.168.0.';
+
+    // Prefer physical interfaces; fall back to anything if that leaves nothing
+    const physical = all.filter(i => !VIRTUAL_IFACE.test(i.name));
+    const candidates = physical.length ? physical : all;
+
+    const targets = new Set();
+    for (const iface of candidates) {
+        const addr = ipToInt(iface.address);
+        const realPrefix = ipToInt(iface.netmask).toString(2).replace(/0/g, '').length;
+        if (realPrefix > 30) continue; // point-to-point links, no other hosts
+        const prefix = Math.max(realPrefix, MIN_SCAN_PREFIX);
+        const mask = (0xFFFFFFFF << (32 - prefix)) >>> 0;
+        const network = (addr & mask) >>> 0;
+        const broadcast = (network | (~mask >>> 0)) >>> 0;
+        for (let ip = network + 1; ip < broadcast; ip++) {
+            if (ip !== addr) targets.add(intToIp(ip));
+        }
+    }
+
+    if (targets.size === 0) {
+        for (let j = 1; j < 255; j++) targets.add(`192.168.0.${j}`);
+    }
+    return [...targets];
 }
 
 // Helper to query Moonraker for its actual hostname/printer name
@@ -129,23 +157,23 @@ app.delete('/api/printers/:ip', (req, res) => {
 });
 
 app.get('/api/printers/scan', async (req, res) => {
-    const baseSubnet = getLocalSubnetBase();
     const existing = getPrinters();
     const existingIps = new Set(existing.map(p => p.ip));
+    const targets = getScanTargets().filter(ip => !existingIps.has(ip));
 
     let foundPrinters = [];
-    const batchSize = 40; // Controlled concurrency to prevent socket saturation
+    const batchSize = 64; // Controlled concurrency to prevent socket saturation
 
-    for (let i = 1; i < 255; i += batchSize) {
+    for (let i = 0; i < targets.length; i += batchSize) {
         const batchPromises = [];
-        for (let j = i; j < i + batchSize && j < 255; j++) {
-            const testIp = baseSubnet + j;
-            if (existingIps.has(testIp)) continue;
-
+        for (const testIp of targets.slice(i, i + batchSize)) {
             batchPromises.push(
                 new Promise((resolve) => {
-                    const reqTimer = setTimeout(() => resolve(null), 600);
-                    http.get(`http://${testIp}:7125/printer/info`, (response) => {
+                    const reqTimer = setTimeout(() => {
+                        probe.destroy(); // free the socket instead of leaving it hanging
+                        resolve(null);
+                    }, 600);
+                    const probe = http.get(`http://${testIp}:7125/printer/info`, (response) => {
                         let data = '';
                         response.on('data', chunk => data += chunk);
                         response.on('end', () => {

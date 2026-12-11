@@ -39,7 +39,7 @@ Beyond core fleet control, Moonitor is packed with thoughtful touches to match y
 
 ## Features
 
-* **Network Discovery:** Built-in mDNS scanning automatically finds Moonraker instances on your local network - no hunting for IP addresses.
+* **Network Discovery:** A built-in network scan probes your local subnet for Moonraker instances (default port 7125) - no hunting for IP addresses.
 * **Zero-Latency Telemetry:** Connects directly to each printer's Moonraker WebSockets from your browser for instant temperature and status updates.
 * **Grid-Based Command Center:** View all your webcam streams side-by-side in a responsive CSS grid that adapts to your screen size.
 * **Essential Controls:** Start, pause, cancel, adjust Z-offset, set temperatures, home axes, and trigger custom macros across your entire fleet from one window.
@@ -56,7 +56,7 @@ Beyond core fleet control, Moonitor is packed with thoughtful touches to match y
 
 ## Architecture
 
-* **Backend:** A tiny Node.js server that handles local network scanning (mDNS/Bonjour) and serves the static UI files.
+* **Backend:** A tiny Node.js server that handles local network scanning (a subnet sweep for Moonraker on port 7125) and serves the static UI files.
 * **Frontend:** Vanilla JavaScript and HTML. The frontend talks directly to the Moonraker WebSockets, bypassing the Node backend entirely for live printer control. 
 
 ---
@@ -97,7 +97,7 @@ You can install Moonitor directly on one of your existing Klipper hosts (like a 
 Run this command via SSH on your target Debian/Ubuntu machine to automatically install Node.js, download Moonitor, and set it up as a background service:
 
 ```bash
-curl -sSL [https://raw.githubusercontent.com/Kanrog/Moonitor/main/install.sh](https://raw.githubusercontent.com/Kanrog/Moonitor/main/install.sh) | bash
+curl -sSL https://raw.githubusercontent.com/Kanrog/Moonitor/main/install.sh | bash
 ```
 
 Once installed, open a browser on your network and navigate to `http://<YOUR_HOST_IP>:3366`.
