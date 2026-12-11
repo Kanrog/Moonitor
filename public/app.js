@@ -47,7 +47,7 @@ document.addEventListener('DOMContentLoaded', () => {
         if (!window.matchMedia('(hover: hover)').matches) {
             const isInteractive = e.target.closest('button, input, select');
             const isOverlay = e.target.closest('.card-overlay');
-            const isFeed = e.target.closest('.webcam-feed, .camera-disabled-placeholder');
+            const isFeed = e.target.closest('.webcam-feed, .camera-status, .camera-disabled-placeholder');
 
             if (isOverlay && !isInteractive) {
                 document.querySelectorAll('.card.touch-active').forEach(c => c.classList.remove('touch-active'));
@@ -597,10 +597,6 @@ function createPrinterCard(printer) {
     card.addEventListener('mouseenter', () => { if (isCycling) isHoveredOrActive = true; });
     card.addEventListener('mouseleave', () => { if (isCycling) isHoveredOrActive = false; });
     
-    const camPath = printer.webcamPath || '/webcam/?action=stream';
-    const primaryCamUrl = `http://${printer.ip}:${printer.webcamPort}${camPath}`;
-    const fallbackCamUrl = `http://${printer.ip}/webcam/?action=stream`;
-
     const isCamEnabled = printer.cameraEnabled !== false;
     const rotation = printer.rotation || 0;
     const mirror = printer.mirror ? -1 : 1;
@@ -614,7 +610,8 @@ function createPrinterCard(printer) {
     const isHighlighted = (printer.ip === highlightedIp);
 
     card.innerHTML = `<div class="card-body">
-        ${isCamEnabled ? `<img class="webcam-feed" src="${primaryCamUrl}" style="transform: ${transformStr};" alt="Camera Feed Offline" onerror="if(this.src !== '${fallbackCamUrl}') { this.src = '${fallbackCamUrl}'; } else { this.style.display='none'; }" onclick="toggleOverlay(this, '${safeIp}')">` : `<div class="camera-disabled-placeholder" onclick="toggleOverlay(this, '${safeIp}')">Camera Disabled</div>`}
+        ${isCamEnabled ? `<img class="webcam-feed" style="transform: ${transformStr};" alt="" onclick="toggleOverlay(this, '${safeIp}')">
+        <div class="camera-status" onclick="toggleOverlay(this, '${safeIp}')">Connecting camera…</div>` : `<div class="camera-disabled-placeholder" onclick="toggleOverlay(this, '${safeIp}')">Camera Disabled</div>`}
 
         <div class="card-progress-track" id="progress-track-${printer.ip}">
             <div class="card-progress-fill" id="progress-fill-${printer.ip}"></div>
@@ -677,13 +674,120 @@ function createPrinterCard(printer) {
         </div>
     </div>`;
 
+    const camImg = card.querySelector('.webcam-feed');
+    if (camImg) startCamera(camImg, card.querySelector('.camera-status'), printer);
+
     connectWebSocket(printer);
     return card;
+}
+
+// --- Camera streams ---
+// Each printer's camera is tried at its configured port first, then at the standard
+// /webcam path on port 80. An address that does not deliver a frame in time is skipped
+// (a firewalled port can otherwise hang for 20+ seconds), the working address is
+// remembered so re-renders connect straight away, and failed streams are retried.
+
+const CAM_CONNECT_TIMEOUT = 5000;   // ms to wait for a first frame before trying the next address
+const CAM_RETRY_DELAY = 10000;      // ms between retries once every address has failed
+// printer ip -> camera URL that last delivered frames; saved so page reloads skip dead ports too
+const workingCamUrls = JSON.parse(localStorage.getItem('moonitor-camera-urls') || '{}');
+const saveWorkingCamUrls = () => localStorage.setItem('moonitor-camera-urls', JSON.stringify(workingCamUrls));
+
+function cameraCandidates(printer) {
+    const path = printer.webcamPath || '/webcam/?action=stream';
+    const urls = [
+        `http://${printer.ip}:${printer.webcamPort || 8080}${path}`,
+        `http://${printer.ip}/webcam/?action=stream`
+    ];
+    const known = workingCamUrls[printer.ip];
+    return [...new Set(known ? [known, ...urls] : urls)];
+}
+
+function startCamera(img, statusEl, printer) {
+    const candidates = cameraCandidates(printer);
+    let index = 0;
+    let poll = null;
+    let timer = null;
+
+    const clearTimers = () => { clearInterval(poll); clearTimeout(timer); };
+    // Cards are built before they are attached, so "live" means "not stopped by stopCameras"
+    const isLive = () => !img.dataset.stopped;
+    const showStatus = (text) => {
+        img.style.visibility = 'hidden';
+        if (statusEl) { statusEl.textContent = text; statusEl.hidden = false; }
+    };
+
+    const tryNext = () => {
+        clearTimers();
+        img.onerror = null;
+        if (!isLive()) return;
+
+        if (index >= candidates.length) {
+            if (workingCamUrls[printer.ip]) { delete workingCamUrls[printer.ip]; saveWorkingCamUrls(); }
+            img.src = BLANK_IMAGE;
+            showStatus('Camera offline · retrying…');
+            timer = setTimeout(() => restartCamera(img, statusEl, printer), CAM_RETRY_DELAY);
+            return;
+        }
+
+        const url = candidates[index++];
+        img.onerror = tryNext;
+        // An MJPEG stream never finishes loading, so success = the first frame has a size
+        poll = setInterval(() => {
+            if (!isLive()) return clearTimers();
+            if (img.naturalWidth > 0) {
+                clearTimers();
+                if (workingCamUrls[printer.ip] !== url) { workingCamUrls[printer.ip] = url; saveWorkingCamUrls(); }
+                img.style.visibility = '';
+                if (statusEl) statusEl.hidden = true;
+                // If a live stream drops later, start over (the working address is tried first)
+                img.onerror = () => {
+                    showStatus('Camera reconnecting…');
+                    timer = setTimeout(() => restartCamera(img, statusEl, printer), 2000);
+                };
+            }
+        }, 250);
+        // Only skip ahead while there is another address to try; the last one gets as long as
+        // it needs (a slow camera is better than none) and still fails over on a real error
+        if (index < candidates.length) timer = setTimeout(tryNext, CAM_CONNECT_TIMEOUT);
+        img.src = url;
+    };
+
+    showStatus('Connecting camera…');
+    tryNext();
+}
+
+// Starts over on a fresh <img>: an element that showed frames keeps the old frame's size,
+// which would make the next attempt look successful before any new frame arrived.
+function restartCamera(img, statusEl, printer) {
+    if (img.dataset.stopped) return;
+    const fresh = img.cloneNode(false);
+    fresh.removeAttribute('src');
+    fresh.onerror = null;
+    stopCamera(img);
+    img.replaceWith(fresh);
+    startCamera(fresh, statusEl, printer);
+}
+
+// Pointing the image at an empty data URL aborts the open stream request
+const BLANK_IMAGE = 'data:,';
+
+function stopCamera(img) {
+    img.dataset.stopped = '1';
+    img.onerror = null;
+    img.src = BLANK_IMAGE;
+}
+
+// Close camera streams before cards are thrown away. Many printer cameras serve only
+// one viewer at a time, so a stream left open by an old card can block the new one.
+function stopCameras(container) {
+    container.querySelectorAll('.webcam-feed').forEach(stopCamera);
 }
 
 function renderPrinters() {
     const grid = document.getElementById('printer-grid');
     grid.className = 'grid';
+    stopCameras(grid);
     grid.innerHTML = '';
 
     const arrowBtn = document.getElementById('screen-arrow-btn');
@@ -787,6 +891,7 @@ function connectWebSocket(printer) {
         const statusEl = document.getElementById(`status-${printer.ip}`);
         if (statusEl) {
             statusEl.textContent = "CHECKING...";
+            statusEl.style.background = "var(--offline)";
             const isCorsBlocked = await checkCorsStatus(printer.ip);
             
             if (isCorsBlocked) {
