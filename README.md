@@ -32,7 +32,7 @@ Beyond core fleet control, Moonitor is packed with thoughtful touches to match y
 
 | Network Scan Results | Highlight Mode |
 | :---: | :---: |
-| ![Network scan results dialog](images/3.png) | ![Highlight mode preview](images/highlight.png) |
+| ![Network scan results dialog](images/3.png) | ![Highlight mode preview](images/highlight.jpg) |
 | *Easily discover and batch-add local Moonraker endpoints.* | *Maximize a single printer while keeping others in a bottom strip.* |
 
 ---
