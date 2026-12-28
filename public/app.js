@@ -4,6 +4,31 @@ if ('serviceWorker' in navigator) {
     });
 }
 
+// Names come from users and from the network, so they must never be read as HTML
+function escapeHtml(value) {
+    return String(value).replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
+}
+
+const findPrinter = (ip) => cachedPrinters.find(p => p.ip === ip);
+const moonrakerUrl = (printer, path) => `http://${printer.ip}:${printer.port || 7125}${path}`;
+
+// Sends JSON to the Moonitor server; shows the server's message and returns false on failure
+async function saveToServer(url, method, body) {
+    try {
+        const res = await fetch(url, {
+            method,
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(body)
+        });
+        if (res.ok) return true;
+        const data = await res.json().catch(() => ({}));
+        alert(data.error || 'Could not save the printer.');
+    } catch (e) {
+        alert('Could not reach the Moonitor server.');
+    }
+    return false;
+}
+
 let sockets = {};
 let foundDiscoveredPrinters = [];
 let cachedPrinters = [];
@@ -358,36 +383,13 @@ function moveToNextPrinterInCycle() {
 }
 
 async function addManualPrinter() {
-    let name = document.getElementById('manual-name').value.trim();
+    const name = document.getElementById('manual-name').value.trim();
     const ip = document.getElementById('manual-ip').value.trim();
     if (!ip) return alert("Please enter an IP address.");
 
-    if (!name) {
-        name = `Printer (${ip})`;
-        try {
-            const res = await fetch(`http://${ip}:7125/printer/info`);
-            if (res.ok) {
-                const data = await res.json();
-                name = data?.result?.hostname || name;
-            }
-        } catch (e) {}
-    }
+    // The server fills in the hostname when the name is empty, and defaults for the rest
+    if (!await saveToServer('/api/printers', 'POST', { name, ip })) return;
 
-    await fetch('/api/printers', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ 
-            name, 
-            ip, 
-            port: 7125, 
-            webcamPort: 8080, 
-            webcamPath: '/webcam/?action=stream',
-            cameraEnabled: true,
-            rotation: 0,
-            mirror: false
-        })
-    });
-    
     document.getElementById('manual-name').value = '';
     document.getElementById('manual-ip').value = '';
     loadPrinters();
@@ -423,7 +425,7 @@ async function scanNetwork() {
                 item.innerHTML = `
                     <label>
                         <input type="checkbox" id="scan-item-${index}" value="${index}" checked>
-                        <span><strong>${p.name}</strong> <span class="muted">(${p.ip})</span></span>
+                        <span><strong>${escapeHtml(p.name)}</strong> <span class="muted">(${escapeHtml(p.ip)})</span></span>
                     </label>
                 `;
                 scanList.appendChild(item);
@@ -449,20 +451,7 @@ async function addSelectedPrinters() {
     for (const cb of checkboxes) {
         const printer = foundDiscoveredPrinters[cb.value];
         if (printer) {
-            await fetch('/api/printers', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ 
-                    name: printer.name, 
-                    ip: printer.ip, 
-                    port: printer.port || 7125, 
-                    webcamPort: 8080,
-                    webcamPath: '/webcam/?action=stream',
-                    cameraEnabled: true,
-                    rotation: 0,
-                    mirror: false
-                })
-            });
+            await saveToServer('/api/printers', 'POST', { name: printer.name, ip: printer.ip, port: printer.port });
         }
     }
 
@@ -480,6 +469,7 @@ async function removePrinter(ip) {
         sockets[ip].close();
         delete sockets[ip];
     }
+    forgetCameraUrl(ip);
     await fetch(`/api/printers/${ip}`, { method: 'DELETE' });
     
     // Clean up order array in localStorage
@@ -499,6 +489,9 @@ async function openEditModal(ip) {
     document.getElementById('edit-old-ip').value = printer.ip;
     document.getElementById('edit-name').value = printer.name;
     document.getElementById('edit-ip').value = printer.ip;
+    document.getElementById('edit-port').value = printer.port || 7125;
+    document.getElementById('edit-webcam-port').value = printer.webcamPort || 8080;
+    document.getElementById('edit-webcam-path').value = printer.webcamPath || '/webcam/?action=stream';
     document.getElementById('edit-camera-enabled').checked = printer.cameraEnabled !== false;
     document.getElementById('edit-rotation').value = printer.rotation || 0;
     document.getElementById('edit-mirror').checked = printer.mirror || false;
@@ -514,6 +507,9 @@ async function savePrinterEdit() {
     const oldIp = document.getElementById('edit-old-ip').value;
     const name = document.getElementById('edit-name').value.trim();
     const ip = document.getElementById('edit-ip').value.trim();
+    const port = document.getElementById('edit-port').value.trim() || 7125;
+    const webcamPort = document.getElementById('edit-webcam-port').value.trim() || 8080;
+    const webcamPath = document.getElementById('edit-webcam-path').value.trim();
     const cameraEnabled = document.getElementById('edit-camera-enabled').checked;
     const rotation = parseInt(document.getElementById('edit-rotation').value);
     const mirror = document.getElementById('edit-mirror').checked;
@@ -523,16 +519,15 @@ async function savePrinterEdit() {
         return;
     }
 
+    const changes = { name, ip, port, webcamPort, webcamPath, cameraEnabled, rotation, mirror };
+    if (!await saveToServer(`/api/printers/${oldIp}`, 'PUT', changes)) return;
+
+    // Reconnect with the new settings
     if (sockets[oldIp]) {
         sockets[oldIp].close();
         delete sockets[oldIp];
     }
-
-    await fetch(`/api/printers/${oldIp}`, {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ name, ip, cameraEnabled, rotation, mirror })
-    });
+    forgetCameraUrl(oldIp);
 
     // Update IP in order array if IP changed
     if (oldIp !== ip) {
@@ -547,10 +542,11 @@ async function savePrinterEdit() {
 
 async function fetchMacros(ip) {
     const selectEl = document.getElementById(`macro-select-${ip}`);
-    if (!selectEl || selectEl.options.length > 1) return;
+    const printer = findPrinter(ip);
+    if (!printer || !selectEl || selectEl.options.length > 1) return;
 
     try {
-        const res = await fetch(`http://${ip}:7125/printer/objects/list`);
+        const res = await fetch(moonrakerUrl(printer, '/printer/objects/list'));
         if (!res.ok) return;
         const data = await res.json();
         
@@ -618,7 +614,7 @@ function createPrinterCard(printer) {
         </div>
 
         <div class="card-top-bar">
-            <h3>${printer.name}</h3>
+            <h3>${escapeHtml(printer.name)}</h3>
             <div class="card-actions">
                 <span class="status-badge" id="status-${printer.ip}">CONNECTING...</span>
                 <button class="icon-btn" onclick="toggleHighlight('${safeIp}')" title="${isHighlighted ? 'Exit Highlight' : 'Highlight Printer'}">${isHighlighted ? '⭐' : '🔍'}</button>
@@ -632,14 +628,14 @@ function createPrinterCard(printer) {
             <div class="controls-row">
                 <button onclick="sendCommand('${printer.ip}', 'printer.print.pause')">Pause</button>
                 <button onclick="sendCommand('${printer.ip}', 'printer.print.resume')">Resume</button>
-                <button class="danger" onclick="sendCommand('${printer.ip}', 'printer.print.cancel')">Cancel</button>
+                <button class="danger" onclick="cancelPrint('${printer.ip}')">Cancel</button>
             </div>
 
             <div class="controls-row">
                 <button onclick="sendGcode('${printer.ip}', 'G28')">Home All</button>
                 <button onclick="sendGcode('${printer.ip}', 'G28 X Y')">Home X/Y</button>
                 <button onclick="sendGcode('${printer.ip}', 'G28 Z')">Home Z</button>
-                <button class="danger" onclick="sendGcode('${printer.ip}', 'M84')">Motors Off</button>
+                <button class="danger" onclick="motorsOff('${printer.ip}')">Motors Off</button>
             </div>
             
             <div class="controls-row">
@@ -692,6 +688,11 @@ const CAM_RETRY_DELAY = 10000;      // ms between retries once every address has
 // printer ip -> camera URL that last delivered frames; saved so page reloads skip dead ports too
 const workingCamUrls = JSON.parse(localStorage.getItem('moonitor-camera-urls') || '{}');
 const saveWorkingCamUrls = () => localStorage.setItem('moonitor-camera-urls', JSON.stringify(workingCamUrls));
+
+function forgetCameraUrl(ip) {
+    delete workingCamUrls[ip];
+    saveWorkingCamUrls();
+}
 
 function cameraCandidates(printer) {
     const path = printer.webcamPath || '/webcam/?action=stream';
@@ -837,13 +838,14 @@ function renderPrinters() {
     });
 }
 
-async function checkCorsStatus(ip) {
+async function checkCorsStatus(printer) {
+    const url = moonrakerUrl(printer, '/printer/info');
     try {
-        await fetch(`http://${ip}:7125/printer/info`);
+        await fetch(url);
         return false; 
     } catch (e) {
         try {
-            await fetch(`http://${ip}:7125/printer/info`, { mode: 'no-cors' });
+            await fetch(url, { mode: 'no-cors' });
             return true; 
         } catch (pingErr) {
             return false; 
@@ -851,13 +853,22 @@ async function checkCorsStatus(ip) {
     }
 }
 
-function connectWebSocket(printer) {
-    if (sockets[printer.ip]) {
-        sockets[printer.ip].close();
-    }
+const STATUS_OBJECTS = { print_stats: null, extruder: null, heater_bed: null, virtual_sdcard: null };
 
-    const ws = new WebSocket(`ws://${printer.ip}:${printer.port}/websocket`);
+function requestStatus(ws) {
+    ws.send(JSON.stringify({ jsonrpc: "2.0", method: "printer.objects.query", params: { objects: STATUS_OBJECTS }, id: 1 }));
+}
+
+function connectWebSocket(printer) {
+    // Redrawing the cards keeps a working connection and only asks it for fresh values
+    const existing = sockets[printer.ip];
+    if (existing && existing.readyState === WebSocket.OPEN) return requestStatus(existing);
+    if (existing && existing.readyState === WebSocket.CONNECTING) return;
+
+    const ws = new WebSocket(`ws://${printer.ip}:${printer.port || 7125}/websocket`);
     sockets[printer.ip] = ws;
+    // False once this socket has been replaced or its printer removed
+    const isCurrent = () => sockets[printer.ip] === ws;
 
     ws.onopen = () => {
         const statusEl = document.getElementById(`status-${printer.ip}`);
@@ -866,34 +877,35 @@ function connectWebSocket(printer) {
             statusEl.style.background = "var(--success)";
         }
         
-        ws.send(JSON.stringify({
-            jsonrpc: "2.0",
-            method: "printer.objects.query",
-            params: { objects: { print_stats: null, extruder: null, heater_bed: null, virtual_sdcard: null } },
-            id: 1
-        }));
-        
+        requestStatus(ws);
+
         ws.send(JSON.stringify({
             jsonrpc: "2.0",
             method: "printer.objects.subscribe",
-            params: { objects: { print_stats: null, extruder: null, heater_bed: null, virtual_sdcard: null } },
+            params: { objects: STATUS_OBJECTS },
             id: 2
         }));
     };
 
     ws.onmessage = (event) => {
+        if (!isCurrent()) return;
         const data = JSON.parse(event.data);
         if (data.result && data.result.status) updatePrinterUI(printer.ip, data.result.status);
         if (data.method === "notify_status_update") updatePrinterUI(printer.ip, data.params[0]);
     };
 
     ws.onclose = async () => {
-        const statusEl = document.getElementById(`status-${printer.ip}`);
+        if (!isCurrent()) return;
+        let statusEl = document.getElementById(`status-${printer.ip}`);
         if (statusEl) {
             statusEl.textContent = "CHECKING...";
             statusEl.style.background = "var(--offline)";
-            const isCorsBlocked = await checkCorsStatus(printer.ip);
-            
+            const isCorsBlocked = await checkCorsStatus(printer);
+            // The cards may have been redrawn, or a new connection made, during the check
+            if (!isCurrent()) return;
+            statusEl = document.getElementById(`status-${printer.ip}`);
+            if (!statusEl) return;
+
             if (isCorsBlocked) {
                 statusEl.textContent = "CORS BLOCKED";
                 statusEl.style.background = "var(--danger)";
@@ -907,12 +919,13 @@ function connectWebSocket(printer) {
         if (track) track.style.display = 'none';
 
         setTimeout(() => {
-            if(document.getElementById(`status-${printer.ip}`)) connectWebSocket(printer);
+            if (isCurrent() && document.getElementById(`status-${printer.ip}`)) connectWebSocket(printer);
         }, 5000);
     };
 }
 
 function updatePrinterUI(ip, status) {
+    if (!document.getElementById(`status-${ip}`)) return; // its card is on another screen
     if (status.print_stats && status.print_stats.state) {
         const newState = status.print_stats.state.toUpperCase();
         debouncePrinterStatus(ip, newState);
@@ -947,9 +960,9 @@ function debouncePrinterStatus(ip, newState) {
     if (!statusEl) return;
 
     const currentText = statusEl.textContent.split(' ')[0];
-    const initialPlaceholders = ["CONNECTING...", "OFFLINE", "CHECKING...", "CORS BLOCKED"];
+    const initialPlaceholders = ["CONNECTING...", "CONNECTED", "OFFLINE", "CHECKING...", "CORS BLOCKED"];
 
-    if (initialPlaceholders.includes(currentText) || currentText === newState) {
+    if (initialPlaceholders.includes(statusEl.textContent) || currentText === newState) {
         if (currentText !== newState) {
             statusEl.textContent = newState;
             statusEl.style.background = "var(--success)";
@@ -991,6 +1004,16 @@ function sendCommand(ip, method, params = {}) {
     } else {
         alert("Printer is not connected. Check CORS settings or network.");
     }
+}
+
+function cancelPrint(ip) {
+    const name = findPrinter(ip)?.name || ip;
+    if (confirm(`Cancel the print on ${name}?`)) sendCommand(ip, 'printer.print.cancel');
+}
+
+function motorsOff(ip) {
+    const name = findPrinter(ip)?.name || ip;
+    if (confirm(`Turn off the motors on ${name}? This ruins a print in progress.`)) sendGcode(ip, 'M84');
 }
 
 function sendGcode(ip, script) {

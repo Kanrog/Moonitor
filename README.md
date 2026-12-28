@@ -42,7 +42,7 @@ Beyond core fleet control, Moonitor is packed with thoughtful touches to match y
 * **Network Discovery:** A built-in network scan probes your local subnet for Moonraker instances (default port 7125) - no hunting for IP addresses.
 * **Zero-Latency Telemetry:** Connects directly to each printer's Moonraker WebSockets from your browser for instant temperature and status updates.
 * **Grid-Based Command Center:** View all your webcam streams side-by-side in a responsive CSS grid that adapts to your screen size.
-* **Essential Controls:** Start, pause, cancel, adjust Z-offset, set temperatures, home axes, and trigger custom macros across your entire fleet from one window.
+* **Essential Controls:** Pause, resume, cancel, adjust Z-offset, set temperatures, home axes, and trigger custom macros across your entire fleet from one window.
 * **Persistent Storage:** Saves your fleet configuration locally so your dashboard is exactly how you left it after a reboot.
 * **Flexible Camera Controls:** Enable, disable, rotate (0°, 90°, 180°, 270°), and horizontally mirror your webcam feeds directly from the printer settings to fit any enclosure orientation.
 * **Customisable Themes:** Styled in the Kanrog Creations look (cut-corner panels, bold outlines and hard shadows, Space Grotesk). Includes 7 preset color themes (Kanrog, Moonitor Dark, Cyberpunk Neon, Emerald Mint, Sunset Ember, Monolith, and Purple Vibe) plus a fully customizable color palette for backgrounds, cards, text, buttons, button text, highlights, and outlines & shadows, with persistent `localStorage` saving.
@@ -105,7 +105,17 @@ Once installed, open a browser on your network and navigate to `http://<YOUR_HOS
 ---
 
 > **Note on Moonraker CORS:**
-> Ensure your `moonraker.conf` allows connections from your local subnet, or Moonraker will block Moonitor's WebSocket requests. Add your local IP range (e.g., `192.168.0.0/16`) to the `trusted_clients` list under the `[authorization]` section.
+> Moonraker must accept requests from the page Moonitor is served from. If a printer shows **CORS BLOCKED**, add Moonitor's address to `cors_domains` under `[authorization]` in that printer's `moonraker.conf`, then restart Moonraker:
+>
+> ```ini
+> [authorization]
+> cors_domains:
+>     http://<YOUR_HOST_IP>:3366
+> trusted_clients:
+>     192.168.0.0/16
+> ```
+>
+> `cors_domains` controls which web pages may connect. `trusted_clients` controls which devices may do so without logging in, so it should cover the device you open Moonitor on. Add these lines to the existing lists rather than replacing them.
 
 ---
 ## Install as an App (PWA)

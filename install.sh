@@ -62,7 +62,8 @@ EOF
 # 6. Reload and start systemd service
 sudo systemctl daemon-reload
 sudo systemctl enable moonitor.service
-sudo systemctl start moonitor.service
+# restart (not start), so re-running the installer also loads updated code
+sudo systemctl restart moonitor.service
 
 # 7. Get Local IP
 LOCAL_IP=$(hostname -I | awk '{print $1}')

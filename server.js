@@ -70,11 +70,34 @@ function getScanTargets() {
     return [...targets];
 }
 
+const DEFAULT_PORT = 7125;
+
+// Accepts "host" or "host:port" (IPv4 address or hostname). Returns null if it is neither.
+function parseAddress(value) {
+    const match = /^([a-z0-9](?:[a-z0-9.-]*[a-z0-9])?)(?::(\d{1,5}))?$/i.exec(String(value ?? '').trim());
+    if (!match) return null;
+    try { new URL(`http://${match[1]}/`); } catch (e) { return null; } // e.g. 999.1.1.1
+    if (match[2] === undefined) return { host: match[1] };
+    const port = parsePort(match[2]);
+    return port ? { host: match[1], port } : null;
+}
+
+function parsePort(value) {
+    const port = Number(value);
+    return Number.isInteger(port) && port >= 1 && port <= 65535 ? port : null;
+}
+
+function cleanWebcamPath(value) {
+    const path = String(value ?? '').trim();
+    if (!path) return '/webcam/?action=stream';
+    return path.startsWith('/') ? path : `/${path}`;
+}
+
 // Helper to query Moonraker for its actual hostname/printer name
-async function fetchMoonrakerName(ip) {
+async function fetchMoonrakerName(ip, port) {
     return new Promise((resolve) => {
         const reqTimer = setTimeout(() => resolve(`Printer (${ip})`), 500);
-        http.get(`http://${ip}:7125/printer/info`, (res) => {
+        http.get(`http://${ip}:${port}/printer/info`, (res) => {
             let data = '';
             res.on('data', chunk => data += chunk);
             res.on('end', () => {
@@ -99,24 +122,34 @@ app.get('/api/printers', (req, res) => {
 });
 
 app.post('/api/printers', async (req, res) => {
-    let { name, ip, port, webcamPort, webcamPath, cameraEnabled, rotation, mirror } = req.body;
-    const printers = getPrinters();
-    
+    const { webcamPath, cameraEnabled, rotation, mirror } = req.body;
+    const address = parseAddress(req.body.ip);
+    if (!address) return res.status(400).json({ error: 'Enter a valid IP address or hostname, for example 192.168.0.50.' });
+    const ip = address.host;
+    const port = address.port || parsePort(req.body.port) || DEFAULT_PORT;
+    const isDuplicate = () => getPrinters().some(p => p.ip === ip);
+    const duplicateError = { error: `A printer at ${ip} has already been added.` };
+    if (isDuplicate()) return res.status(409).json(duplicateError);
+
+    let name = String(req.body.name ?? '').trim();
     if (!name || name.startsWith('Printer (')) {
-        name = await fetchMoonrakerName(ip);
+        name = await fetchMoonrakerName(ip, port);
+        // Another request may have added it while we waited for the name
+        if (isDuplicate()) return res.status(409).json(duplicateError);
     }
 
     const newPrinter = {
         name,
         ip,
-        port: port || 7125,
-        webcamPort: webcamPort || 8080,
-        webcamPath: webcamPath || '/webcam/?action=stream',
+        port,
+        webcamPort: parsePort(req.body.webcamPort) || 8080,
+        webcamPath: cleanWebcamPath(webcamPath),
         cameraEnabled: cameraEnabled !== undefined ? cameraEnabled : true,
         rotation: rotation !== undefined ? parseInt(rotation) : 0,
         mirror: mirror !== undefined ? mirror : false
     };
 
+    const printers = getPrinters();
     printers.push(newPrinter);
     savePrinters(printers);
     res.json({ success: true, printer: newPrinter });
@@ -124,9 +157,21 @@ app.post('/api/printers', async (req, res) => {
 
 app.put('/api/printers/:oldIp', (req, res) => {
     const { oldIp } = req.params;
-    const { name, ip, port, webcamPort, webcamPath, cameraEnabled, rotation, mirror } = req.body;
+    const { name, webcamPath, cameraEnabled, rotation, mirror } = req.body;
+    let { ip, port, webcamPort } = req.body;
     let printers = getPrinters();
-    
+
+    if (!printers.some(p => p.ip === oldIp)) return res.status(404).json({ error: `No printer at ${oldIp}.` });
+    if (port !== undefined && !(port = parsePort(port))) return res.status(400).json({ error: 'The Moonraker port must be 1-65535.' });
+    if (webcamPort !== undefined && !(webcamPort = parsePort(webcamPort))) return res.status(400).json({ error: 'The camera port must be 1-65535.' });
+    if (ip !== undefined) {
+        const address = parseAddress(ip);
+        if (!address) return res.status(400).json({ error: 'Enter a valid IP address or hostname, for example 192.168.0.50.' });
+        ip = address.host;
+        port = address.port || port;
+        if (ip !== oldIp && printers.some(p => p.ip === ip)) return res.status(409).json({ error: `A printer at ${ip} has already been added.` });
+    }
+
     printers = printers.map(p => {
         if (p.ip === oldIp) {
             return {
@@ -135,7 +180,7 @@ app.put('/api/printers/:oldIp', (req, res) => {
                 ip: ip !== undefined ? ip : p.ip,
                 port: port !== undefined ? port : p.port,
                 webcamPort: webcamPort !== undefined ? webcamPort : p.webcamPort,
-                webcamPath: webcamPath !== undefined ? webcamPath : p.webcamPath,
+                webcamPath: webcamPath !== undefined ? cleanWebcamPath(webcamPath) : p.webcamPath,
                 cameraEnabled: cameraEnabled !== undefined ? cameraEnabled : p.cameraEnabled,
                 rotation: rotation !== undefined ? parseInt(rotation) : (p.rotation || 0),
                 mirror: mirror !== undefined ? mirror : (p.mirror || false)
