@@ -49,6 +49,15 @@ Beyond core fleet control, Moonitor is packed with thoughtful touches to match y
 * **Highlight & Auto-Cycle Modes:** Instantly maximize any single printer preview while keeping the rest visible in a bottom strip, or enable Auto-Cycle mode to automatically rotate through your fleet on a user-defined timer with live countdown indicators and hover-pause protection.
 * **Resource Monitoring:** Real-time visibility into Moonitor's ultra-lean app memory footprint alongside overall host system RAM utilization, with an optional header display toggle in the settings menu.
 
+> ### 🚧 WIP: Prusa CORE One camera, testers wanted
+> A test version can show the live video of Prusa's Buddy3D camera next to your Klipper printers (camera only, no controls yet). It has only been tested with a simulated camera, so if you have a CORE One, please try it. It installs next to your normal Moonitor, on port 3367:
+>
+> ```bash
+> curl -sSL https://raw.githubusercontent.com/Kanrog/Moonitor/prusa-camera/install-prusa-test.sh | bash
+> ```
+>
+> Then [tell us how it went](https://github.com/Kanrog/Moonitor/issues/1), also if it just works. That page also explains how to remove it.
+
 > ### Creality K2 / K2 Plus Camera Note
 > The Creality K2 series uses a proprietary WebRTC camera stream instead of a standard MJPEG endpoint. If your camera feed fails to load, ensure you have a local stream bridge (such as `go2rtc` or a community-supported helper script) configured on your printer to translate the stream into an accessible format.
 
