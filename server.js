@@ -3,10 +3,11 @@ const http = require('http');
 const fs = require('fs');
 const path = require('path');
 const os = require('os');
+const cameraBridge = require('./camera-bridge');
 
 const app = express();
 const server = http.createServer(app);
-const PORT = 3366;
+const PORT = process.env.PORT || 3366;
 
 app.use(express.json());
 app.use(express.static(path.join(__dirname, 'public')));
@@ -25,6 +26,7 @@ function getPrinters() {
 
 function savePrinters(printers) {
     fs.writeFileSync(DB_FILE, JSON.stringify(printers, null, 2));
+    cameraBridge.sync(printers);
 }
 
 // Virtual/container/VPN interfaces that never hold printers (Docker, bridges, VMs, VPNs)
@@ -87,6 +89,19 @@ function parsePort(value) {
     return Number.isInteger(port) && port >= 1 && port <= 65535 ? port : null;
 }
 
+// Accepts "host", "host:port" or a full rtsp:// address; the path defaults to Prusa's /live.
+// Returns "host[:port]/path", '' if empty, or null if it is not valid.
+function parseCameraAddress(value) {
+    const text = String(value ?? '').trim().replace(/^rtsp:\/\//i, '');
+    if (!text) return '';
+    const [, hostPart, path] = /^([^/]*)(.*)$/.exec(text);
+    const address = parseAddress(hostPart);
+    if (!address || !/^[\w\-./?=&%]*$/.test(path)) return null;
+    return `${address.host}${address.port ? `:${address.port}` : ''}${path.length > 1 ? path : '/live'}`;
+}
+
+const CAMERA_ADDRESS_ERROR = { error: 'Enter a valid camera address, for example 192.168.0.51.' };
+
 function cleanWebcamPath(value) {
     const path = String(value ?? '').trim();
     if (!path) return '/webcam/?action=stream';
@@ -132,6 +147,15 @@ app.post('/api/printers', async (req, res) => {
     if (isDuplicate()) return res.status(409).json(duplicateError);
 
     let name = String(req.body.name ?? '').trim();
+
+    if (req.body.type === 'prusa') {
+        const cameraAddress = parseCameraAddress(req.body.cameraAddress);
+        if (cameraAddress === null) return res.status(400).json(CAMERA_ADDRESS_ERROR);
+        const prusa = { type: 'prusa', name: name || `Prusa (${ip})`, ip, cameraAddress, cameraEnabled: true, rotation: 0, mirror: false };
+        savePrinters([...getPrinters(), prusa]);
+        return res.json({ success: true, printer: prusa });
+    }
+
     if (!name || name.startsWith('Printer (')) {
         name = await fetchMoonrakerName(ip, port);
         // Another request may have added it while we waited for the name
@@ -158,12 +182,13 @@ app.post('/api/printers', async (req, res) => {
 app.put('/api/printers/:oldIp', (req, res) => {
     const { oldIp } = req.params;
     const { name, webcamPath, cameraEnabled, rotation, mirror } = req.body;
-    let { ip, port, webcamPort } = req.body;
+    let { ip, port, webcamPort, cameraAddress } = req.body;
     let printers = getPrinters();
 
     if (!printers.some(p => p.ip === oldIp)) return res.status(404).json({ error: `No printer at ${oldIp}.` });
     if (port !== undefined && !(port = parsePort(port))) return res.status(400).json({ error: 'The Moonraker port must be 1-65535.' });
     if (webcamPort !== undefined && !(webcamPort = parsePort(webcamPort))) return res.status(400).json({ error: 'The camera port must be 1-65535.' });
+    if (cameraAddress !== undefined && (cameraAddress = parseCameraAddress(cameraAddress)) === null) return res.status(400).json(CAMERA_ADDRESS_ERROR);
     if (ip !== undefined) {
         const address = parseAddress(ip);
         if (!address) return res.status(400).json({ error: 'Enter a valid IP address or hostname, for example 192.168.0.50.' });
@@ -178,6 +203,7 @@ app.put('/api/printers/:oldIp', (req, res) => {
                 ...p,
                 name: name !== undefined ? name : p.name,
                 ip: ip !== undefined ? ip : p.ip,
+                cameraAddress: cameraAddress !== undefined ? cameraAddress : p.cameraAddress,
                 port: port !== undefined ? port : p.port,
                 webcamPort: webcamPort !== undefined ? webcamPort : p.webcamPort,
                 webcamPath: webcamPath !== undefined ? cleanWebcamPath(webcamPath) : p.webcamPath,
@@ -267,6 +293,15 @@ app.get('/api/system/stats', (req, res) => {
         systemPct: ((usedMem / totalMem) * 100).toFixed(1)
     });
 });
+
+// Tells the page whether Prusa cameras can be shown; also picks up a bridge installed just now
+app.get('/api/camera-bridge', (req, res) => {
+    cameraBridge.sync(getPrinters());
+    res.json({ installed: cameraBridge.isInstalled() });
+});
+
+server.on('upgrade', cameraBridge.handleUpgrade);
+cameraBridge.sync(getPrinters());
 
 server.listen(PORT, () => {
     console.log(`Moonitor server running at http://localhost:${PORT}`);

@@ -1,0 +1,63 @@
+# Runs the Prusa test installer on a clean Ubuntu machine with a simulated camera.
+name: Prusa test installer
+
+on:
+  push:
+    branches: [prusa-camera]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  install:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Install, with ffmpeg for the simulated camera
+        run: |
+          (sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends ffmpeg) > /tmp/apt.log 2>&1 &
+          bash install-prusa-test.sh
+          wait $! || { cat /tmp/apt.log; exit 1; }
+
+      - name: Show a simulated camera through the bridge
+        run: |
+          cat > /tmp/cam.json <<'JSON'
+          {"api":{"listen":"127.0.0.1:19840"},"rtsp":{"listen":"127.0.0.1:8554"},"webrtc":{"listen":""},
+           "streams":{"live":"exec:ffmpeg -hide_banner -loglevel error -re -f lavfi -i testsrc2=size=1280x720:rate=25 -c:v libx264 -preset ultrafast -tune zerolatency -pix_fmt yuv420p -g 50 -rtsp_transport tcp -f rtsp {output}"}}
+          JSON
+          ~/Moonitor-prusa-test/bin/go2rtc -config /tmp/cam.json > /tmp/cam.log 2>&1 &
+          sleep 1
+          curl -fsS localhost:3367/api/camera-bridge | tee /dev/stderr | grep -q '"installed":true'
+          curl -fsS localhost:3367/api/printers -H 'Content-Type: application/json' \
+            -d '{"type":"prusa","name":"Sim","ip":"127.0.0.21","cameraAddress":"127.0.0.1:8554"}'
+          node -e '
+            const ws = new WebSocket("ws://localhost:3367/api/camera/127.0.0.21/ws");
+            ws.binaryType = "arraybuffer";
+            let bytes = 0;
+            ws.onopen = () => ws.send(JSON.stringify({ type: "mse", value: "avc1.640029" }));
+            ws.onmessage = (e) => {
+              if (typeof e.data === "string") return console.log("\n" + e.data);
+              bytes += e.data.byteLength;
+              if (bytes > 200000) { console.log("video received:", bytes, "bytes"); process.exit(0); }
+            };
+            ws.onerror = () => { console.log("connection failed"); process.exit(1); };
+            setTimeout(() => { console.log("too little video:", bytes); process.exit(1); }, 20000);'
+
+      - name: Update, then uninstall
+        run: |
+          bash install-prusa-test.sh
+          sleep 2
+          curl -fsS localhost:3367/api/printers | grep -q '"Sim"'
+          bash install-prusa-test.sh --uninstall
+          ! curl -fsS -m 3 localhost:3367/ > /dev/null 2>&1
+          test ! -e ~/Moonitor-prusa-test
+
+      - name: Logs
+        if: failure()
+        run: sudo journalctl -u moonitor-prusa-test.service -n 50 --no-pager; cat /tmp/cam.log

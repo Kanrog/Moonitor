@@ -72,7 +72,7 @@ document.addEventListener('DOMContentLoaded', () => {
         if (!window.matchMedia('(hover: hover)').matches) {
             const isInteractive = e.target.closest('button, input, select');
             const isOverlay = e.target.closest('.card-overlay');
-            const isFeed = e.target.closest('.webcam-feed, .camera-status, .camera-disabled-placeholder');
+            const isFeed = e.target.closest('.webcam-feed, .webcam-video, .camera-status, .camera-disabled-placeholder');
 
             if (isOverlay && !isInteractive) {
                 document.querySelectorAll('.card.touch-active').forEach(c => c.classList.remove('touch-active'));
@@ -382,16 +382,28 @@ function moveToNextPrinterInCycle() {
     renderPrinters();
 }
 
+// The camera field is only needed for Prusa printers
+function updateManualType() {
+    const isPrusa = document.getElementById('manual-type').value === 'prusa';
+    document.getElementById('manual-camera').hidden = !isPrusa;
+}
+
 async function addManualPrinter() {
     const name = document.getElementById('manual-name').value.trim();
     const ip = document.getElementById('manual-ip').value.trim();
     if (!ip) return alert("Please enter an IP address.");
 
+    const type = document.getElementById('manual-type').value;
+    const cameraAddress = document.getElementById('manual-camera').value.trim();
+    if (type === 'prusa' && !cameraAddress) return alert("Please enter the camera's IP address. It is not the same as the printer's.");
+
     // The server fills in the hostname when the name is empty, and defaults for the rest
-    if (!await saveToServer('/api/printers', 'POST', { name, ip })) return;
+    const printer = type === 'prusa' ? { type, name, ip, cameraAddress } : { name, ip };
+    if (!await saveToServer('/api/printers', 'POST', printer)) return;
 
     document.getElementById('manual-name').value = '';
     document.getElementById('manual-ip').value = '';
+    document.getElementById('manual-camera').value = '';
     loadPrinters();
 }
 
@@ -470,6 +482,7 @@ async function removePrinter(ip) {
         delete sockets[ip];
     }
     forgetCameraUrl(ip);
+    removePrusaCamera(ip);
     await fetch(`/api/printers/${ip}`, { method: 'DELETE' });
     
     // Clean up order array in localStorage
@@ -489,6 +502,11 @@ async function openEditModal(ip) {
     document.getElementById('edit-old-ip').value = printer.ip;
     document.getElementById('edit-name').value = printer.name;
     document.getElementById('edit-ip').value = printer.ip;
+    const isPrusa = printer.type === 'prusa';
+    document.querySelectorAll('#edit-modal [data-type]').forEach(el => {
+        el.hidden = el.dataset.type !== (isPrusa ? 'prusa' : 'klipper');
+    });
+    document.getElementById('edit-camera-address').value = printer.cameraAddress || '';
     document.getElementById('edit-port').value = printer.port || 7125;
     document.getElementById('edit-webcam-port').value = printer.webcamPort || 8080;
     document.getElementById('edit-webcam-path').value = printer.webcamPath || '/webcam/?action=stream';
@@ -519,7 +537,10 @@ async function savePrinterEdit() {
         return;
     }
 
-    const changes = { name, ip, port, webcamPort, webcamPath, cameraEnabled, rotation, mirror };
+    const isPrusa = findPrinter(oldIp)?.type === 'prusa';
+    const cameraAddress = document.getElementById('edit-camera-address').value.trim();
+    const changes = { name, ip, cameraEnabled, rotation, mirror,
+        ...(isPrusa ? { cameraAddress } : { port, webcamPort, webcamPath }) };
     if (!await saveToServer(`/api/printers/${oldIp}`, 'PUT', changes)) return;
 
     // Reconnect with the new settings
@@ -528,6 +549,7 @@ async function savePrinterEdit() {
         delete sockets[oldIp];
     }
     forgetCameraUrl(oldIp);
+    removePrusaCamera(oldIp);
 
     // Update IP in order array if IP changed
     if (oldIp !== ip) {
@@ -605,6 +627,11 @@ function createPrinterCard(printer) {
     const safeIp = printer.ip;
     const isHighlighted = (printer.ip === highlightedIp);
 
+    if (printer.type === 'prusa') {
+        fillPrusaCard(card, printer, transformStr, isHighlighted);
+        return card;
+    }
+
     card.innerHTML = `<div class="card-body">
         ${isCamEnabled ? `<img class="webcam-feed" style="transform: ${transformStr};" alt="" onclick="toggleOverlay(this, '${safeIp}')">
         <div class="camera-status" onclick="toggleOverlay(this, '${safeIp}')">Connecting camera…</div>` : `<div class="camera-disabled-placeholder" onclick="toggleOverlay(this, '${safeIp}')">Camera Disabled</div>`}
@@ -675,6 +702,76 @@ function createPrinterCard(printer) {
 
     connectWebSocket(printer);
     return card;
+}
+
+// --- Prusa printers (camera only) ---
+// Their camera speaks RTSP, so the video comes through the server's optional bridge.
+
+function fillPrusaCard(card, printer, transformStr, isHighlighted) {
+    const { ip } = printer;
+    card.innerHTML = `<div class="card-body">
+        <div class="${printer.cameraEnabled !== false ? 'camera-status' : 'camera-disabled-placeholder'}">${printer.cameraEnabled !== false ? 'Connecting camera…' : 'Camera Disabled'}</div>
+        <div class="card-top-bar">
+            <h3>${escapeHtml(printer.name)}</h3>
+            <div class="card-actions">
+                <span class="status-badge">PRUSA</span>
+                <button class="icon-btn" onclick="toggleHighlight('${ip}')" title="${isHighlighted ? 'Exit Highlight' : 'Highlight Printer'}">${isHighlighted ? '⭐' : '🔍'}</button>
+                <a href="http://${ip}" target="_blank" class="icon-btn" title="Open PrusaLink">🔗</a>
+                <button class="icon-btn" onclick="openEditModal('${ip}')" title="Edit Printer">⚙️</button>
+                <button class="icon-btn remove-btn" onclick="removePrinter('${ip}')" title="Remove Printer">✕</button>
+            </div>
+        </div>
+    </div>`;
+    if (printer.cameraEnabled !== false) startPrusaCamera(card, printer, transformStr);
+}
+
+// printer ip -> player. Redrawn cards take over the running player, so the video carries on.
+const prusaPlayers = {};
+
+const PRUSA_CAMERA_TEXT = {
+    offline: 'Camera offline · retrying…',
+    unsupported: 'This browser cannot play the camera\'s video format'
+};
+
+async function startPrusaCamera(card, printer, transformStr) {
+    const statusEl = card.querySelector('.camera-status');
+    const badge = card.querySelector('.status-badge');
+    const show = (state) => {
+        const live = state === 'live';
+        statusEl.hidden = live;
+        if (!live) statusEl.textContent = PRUSA_CAMERA_TEXT[state] || state;
+        badge.textContent = live ? 'LIVE' : 'OFFLINE';
+        badge.style.background = live ? 'var(--success)' : 'var(--offline)';
+    };
+
+    if (!printer.cameraAddress) return show('Add the camera address in the printer settings');
+
+    let player = prusaPlayers[printer.ip];
+    if (!player) {
+        try {
+            const res = await fetch('/api/camera-bridge');
+            const bridge = await res.json();
+            if (!bridge.installed) return show('Camera bridge not installed · see the README');
+            await import('/prusa-camera.js'); // only loaded when there is a Prusa to show
+        } catch (e) {
+            show('offline');
+            setTimeout(() => { if (card.isConnected) startPrusaCamera(card, printer, transformStr); }, CAM_RETRY_DELAY);
+            return;
+        }
+        if (!card.isConnected) return; // redrawn meanwhile; the new card starts its own
+        player = prusaPlayers[printer.ip] ??= document.createElement('prusa-camera');
+        player.className = 'webcam-video';
+    }
+
+    player.onStatus = show;
+    player.style.transform = transformStr;
+    statusEl.before(player);
+    if (!player.wsURL) player.src = `/api/camera/${printer.ip}/ws`;
+}
+
+function removePrusaCamera(ip) {
+    prusaPlayers[ip]?.destroy();
+    delete prusaPlayers[ip];
 }
 
 // --- Camera streams ---

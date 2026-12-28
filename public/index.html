@@ -28,8 +28,13 @@
     </div>
     
     <div class="header-controls">
+        <select id="manual-type" onchange="updateManualType()" title="Printer type">
+            <option value="klipper">Klipper</option>
+            <option value="prusa">Prusa (camera)</option>
+        </select>
         <input type="text" id="manual-name" placeholder="Printer Name">
         <input type="text" id="manual-ip" placeholder="IP Address">
+        <input type="text" id="manual-camera" placeholder="Camera IP Address" hidden>
         <button onclick="addManualPrinter()">Add Printer</button>
         <button class="alt" onclick="scanNetwork()" id="scan-btn">Scan Local Network</button>
     </div>
@@ -62,14 +67,17 @@
             <label for="edit-ip">IP Address</label>
             <input type="text" id="edit-ip" placeholder="IP Address">
 
-            <label for="edit-port">Moonraker Port</label>
-            <input type="number" id="edit-port" min="1" max="65535" placeholder="7125">
+            <label for="edit-camera-address" data-type="prusa">Camera Address</label>
+            <input type="text" id="edit-camera-address" data-type="prusa" placeholder="192.168.0.51">
 
-            <label for="edit-webcam-port">Camera Port</label>
-            <input type="number" id="edit-webcam-port" min="1" max="65535" placeholder="8080">
+            <label for="edit-port" data-type="klipper">Moonraker Port</label>
+            <input type="number" id="edit-port" data-type="klipper" min="1" max="65535" placeholder="7125">
 
-            <label for="edit-webcam-path">Camera Path</label>
-            <input type="text" id="edit-webcam-path" placeholder="/webcam/?action=stream">
+            <label for="edit-webcam-port" data-type="klipper">Camera Port</label>
+            <input type="number" id="edit-webcam-port" data-type="klipper" min="1" max="65535" placeholder="8080">
+
+            <label for="edit-webcam-path" data-type="klipper">Camera Path</label>
+            <input type="text" id="edit-webcam-path" data-type="klipper" placeholder="/webcam/?action=stream">
 
             <label class="check-label">
                 <input type="checkbox" id="edit-camera-enabled"> Enable Camera Feed
